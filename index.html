@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Voice Focus</title>
+<style>
+:root{--bg:#0e1116;--card:#171c24;--line:#262d38;--txt:#e8ecf2;--mut:#8a94a6;--acc:#4cc9a0;--warn:#f0b455}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--bg);color:var(--txt);font:16px/1.4 system-ui,sans-serif;padding:env(safe-area-inset-top) 16px calc(env(safe-area-inset-bottom) + 24px)}
+main{max-width:480px;margin:0 auto}
+h1{font-size:22px;margin:20px 0 2px}
+.sub{color:var(--mut);font-size:14px;margin:0 0 18px}
+#go{display:block;width:150px;height:150px;border-radius:50%;margin:8px auto 14px;border:3px solid var(--acc);background:transparent;color:var(--acc);font-size:20px;font-weight:600}
+#go.on{background:var(--acc);color:#06241a}
+#status{text-align:center;color:var(--mut);font-size:14px;min-height:20px;margin-bottom:14px}
+.meters{display:grid;gap:6px;margin-bottom:16px}
+.m{display:flex;align-items:center;gap:10px;font-size:12px;color:var(--mut)}
+.m span{width:44px}
+.bar{flex:1;height:8px;background:var(--card);border-radius:4px;overflow:hidden}
+.bar i{display:block;height:100%;width:0;background:var(--acc);transition:width .06s}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
+.presets{display:flex;gap:8px;margin-bottom:12px}
+.presets button{flex:1;padding:10px 4px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--txt);font-size:14px}
+.row{margin:10px 0}
+.row label{display:flex;justify-content:space-between;font-size:14px}
+.row label b{color:var(--acc);font-weight:600}
+input[type=range]{width:100%;accent-color:var(--acc);height:32px}
+select{width:100%;padding:10px;border-radius:10px;background:var(--bg);color:var(--txt);border:1px solid var(--line);font-size:14px;margin-top:4px}
+.chk{display:flex;gap:10px;align-items:flex-start;font-size:14px}
+.chk input{margin-top:3px;width:18px;height:18px;accent-color:var(--acc)}
+small{color:var(--mut);display:block;font-size:12px;margin-top:4px}
+details{font-size:14px;color:var(--mut)} summary{color:var(--txt);margin-bottom:6px}
+details p{margin:6px 0}
+.warn{color:var(--warn)}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+<h1>Voice Focus</h1>
+<p class="sub">Picks out the voice in front of you and plays it into your glasses.</p>
+
+<button id="go" type="button">Start</button>
+<div id="status">Connect your glasses over Bluetooth, then tap Start.</div>
+
+<div class="meters">
+  <div class="m"><span>In</span><div class="bar"><i id="mi"></i></div></div>
+  <div class="m"><span>Out</span><div class="bar"><i id="mo"></i></div></div>
+</div>
+
+<div class="presets">
+  <button type="button" data-p="quiet">Quiet</button>
+  <button type="button" data-p="restaurant">Restaurant</button>
+  <button type="button" data-p="street">Street</button>
+</div>
+
+<div class="card">
+  <div class="row"><label>Noise reduction <b id="v_nr"></b></label><input id="nr" type="range" min="0" max="100"></div>
+  <div class="row"><label>Voice boost <b id="v_boost"></b></label><input id="boost" type="range" min="0" max="30"></div>
+  <div class="row"><label>Clarity <b id="v_clar"></b></label><input id="clar" type="range" min="0" max="12"></div>
+  <div class="row"><label>Max loudness <b id="v_ceil"></b></label><input id="ceil" type="range" min="-30" max="-3"><small>A hard ceiling to protect your ears. Keep it low when you raise the boost.</small></div>
+</div>
+
+<div class="card">
+  <div class="chk"><input id="nsf" type="checkbox"><div><label for="nsf">Also use the phone's built-in voice filter</label><small>Can help in loud places. On some phones it switches Bluetooth into call mode, which makes the glasses sound muffled.</small></div></div>
+  <div class="row"><label>Microphone</label><select id="inSel"><option value="">Default</option></select></div>
+  <div class="row" id="outRow" hidden><label>Speaker</label><select id="outSel"><option value="">Default</option></select></div>
+</div>
+
+<div class="card">
+<details>
+<summary>Tips and limits</summary>
+<p><b>Mic placement.</b> This uses your phone's microphone, so point the bottom of the phone at the person, on the table or in your hand. It cannot beam toward them the way the glasses' own mics do.</p>
+<p><b>Keep it in media mode.</b> In your phone's Bluetooth settings for the glasses, turn off Phone calls (call audio) so the phone mic is used and the glasses keep full quality. If the sound goes thin and tinny, the glasses mic took over: switch that off.</p>
+<p><b>Delay.</b> Bluetooth adds roughly 0.15 to 0.3 seconds. Voices will trail lips slightly. Meta's version avoids this by running on the glasses.</p>
+<p><b>Feedback.</b> If you pick the glasses' own mic, the open speakers can squeal. Keep the boost low or use the phone mic.</p>
+<p><b>Keep the screen on.</b> Chrome pauses the mic in the background. The app asks the phone to keep the screen awake while running.</p>
+</details>
+</div>
+</main>
+
+<script id="worklet" type="text/plain">
+class Denoise extends AudioWorkletProcessor{
+  constructor(){
+    super();
+    const N=512,H=256,B=N/2+1;
+    this.N=N;this.H=H;this.B=B;
+    this.win=new Float32Array(N);for(let i=0;i<N;i++)this.win[i]=Math.sin(Math.PI*(i+0.5)/N);
+    this.cosT=new Float32Array(N);this.sinT=new Float32Array(N);
+    for(let i=0;i<N;i++){this.cosT[i]=Math.cos(2*Math.PI*i/N);this.sinT[i]=Math.sin(2*Math.PI*i/N);}
+    this.rev=new Uint16Array(N);const bits=Math.log2(N);
+    for(let i=0;i<N;i++){let r=0;for(let b=0;b<bits;b++)if(i&(1<<b))r|=1<<(bits-1-b);this.rev[i]=r;}
+    this.inBuf=new Float32Array(N);
+    this.acc=new Float32Array(N);
+    this.q=new Float32Array(2048);this.qr=0;this.qw=0;this.qn=0;
+    for(let i=0;i<H;i++){this.q[this.qw++]=0;this.qn++;}
+    this.cnt=0;
+    this.re=new Float32Array(N);this.im=new Float32Array(N);
+    this.S=new Float32Array(B);this.Nn=new Float32Array(B).fill(1e4);
+    this.G=new Float32Array(B).fill(1);this.Gs=new Float32Array(B).fill(1);
+    this.strength=0.6;
+    this.port.onmessage=e=>{if(typeof e.data.strength==='number')this.strength=e.data.strength;};
+  }
+  fft(re,im,inv){
+    const N=this.N,rev=this.rev,c=this.cosT,s=this.sinT;
+    for(let i=0;i<N;i++){const j=rev[i];if(j>i){let t=re[i];re[i]=re[j];re[j]=t;t=im[i];im[i]=im[j];im[j]=t;}}
+    const sg=inv?1:-1;
+    for(let len=2;len<=N;len<<=1){
+      const half=len>>1,step=N/len;
+      for(let i=0;i<N;i+=len){
+        for(let j=0;j<half;j++){
+          const wr=c[j*step],wi=sg*s[j*step],u=i+j,v=u+half;
+          const tr=re[v]*wr-im[v]*wi,ti=re[v]*wi+im[v]*wr;
+          re[v]=re[u]-tr;im[v]=im[u]-ti;re[u]+=tr;im[u]+=ti;
+        }
+      }
+    }
+  }
+  frame(){
+    const N=this.N,B=this.B,re=this.re,im=this.im,S=this.S,Nn=this.Nn,G=this.G,Gs=this.Gs;
+    for(let i=0;i<N;i++){re[i]=this.inBuf[i]*this.win[i];im[i]=0;}
+    this.fft(re,im,false);
+    const st=this.strength,alpha=1+2.5*st,gmin=Math.pow(10,-(34*st)/20);
+    for(let k=0;k<B;k++){
+      const p=re[k]*re[k]+im[k]*im[k];
+      S[k]=0.6*S[k]+0.4*p;
+      if(S[k]<Nn[k])Nn[k]=0.8*Nn[k]+0.2*S[k];else Nn[k]*=1.001;
+      let g=S[k]>1e-12?1-alpha*Nn[k]/S[k]:1;
+      if(g<gmin)g=gmin;if(g>1)g=1;G[k]=g;
+    }
+    for(let k=0;k<B;k++){
+      const a=k>0?G[k-1]:G[k],b=k<B-1?G[k+1]:G[k];
+      const gf=0.25*a+0.5*G[k]+0.25*b;
+      Gs[k]+=(gf>Gs[k]?0.5:0.25)*(gf-Gs[k]);
+    }
+    for(let k=0;k<B;k++){
+      const g=Gs[k];re[k]*=g;im[k]*=g;
+      if(k>0&&k<B-1){re[N-k]*=g;im[N-k]*=g;}
+    }
+    this.fft(re,im,true);
+    for(let i=0;i<N;i++)this.acc[i]+=re[i]/N*this.win[i];
+  }
+  process(inputs,outputs){
+    const inp=inputs[0][0],out=outputs[0];
+    if(!out||!out.length)return true;
+    const n=out[0].length,N=this.N,H=this.H;
+    if(!inp){for(let c=0;c<out.length;c++)out[c].fill(0);return true;}
+    this.inBuf.copyWithin(0,n);
+    for(let i=0;i<n;i++)this.inBuf[N-n+i]=inp[i];
+    this.cnt+=n;
+    while(this.cnt>=H){
+      this.cnt-=H;
+      this.frame();
+      for(let i=0;i<H;i++){this.q[this.qw]=this.acc[i];this.qw=(this.qw+1)&2047;this.qn++;}
+      this.acc.copyWithin(0,H);this.acc.fill(0,N-H);
+    }
+    for(let i=0;i<n;i++){
+      let v=0;
+      if(this.qn>0){v=this.q[this.qr];this.qr=(this.qr+1)&2047;this.qn--;}
+      for(let c=0;c<out.length;c++)out[c][i]=v;
+    }
+    return true;
+  }
+}
+registerProcessor('denoise',Denoise);
+</script>
+
+<script>
+(function(){
+  var $=function(i){return document.getElementById(i)};
+  var DEF={nr:60,boost:10,clar:4,ceil:-12,nsf:false,inId:'',outId:''};
+  var PRE={quiet:{nr:30,boost:6,clar:3},restaurant:{nr:65,boost:12,clar:5},street:{nr:85,boost:15,clar:6}};
+  var S=Object.assign({},DEF);
+  try{var raw=localStorage.getItem('vf-settings');if(raw)Object.assign(S,JSON.parse(raw));}catch(e){}
+  function save(){try{localStorage.setItem('vf-settings',JSON.stringify(S));}catch(e){}}
+
+  var ctx=null,stream=null,nodes={},running=false,wake=null,raf=0,workletOk=false;
+
+  function fmt(id,v){
+    var u={nr:'%',boost:' dB',clar:' dB',ceil:' dB'}[id];
+    $('v_'+id).textContent=(id==='boost'||id==='clar'?'+':'')+v+u;
+  }
+  function applyParams(){
+    if(!ctx||!nodes.boost)return;
+    var t=ctx.currentTime;
+    nodes.boost.gain.setTargetAtTime(Math.pow(10,S.boost/20),t,0.05);
+    nodes.pres.gain.setTargetAtTime(S.clar,t,0.05);
+    nodes.shelf.gain.setTargetAtTime(S.clar*0.5,t,0.05);
+    nodes.lim.threshold.setTargetAtTime(S.ceil,t,0.05);
+    if(nodes.dn)nodes.dn.port.postMessage({strength:S.nr/100});
+  }
+  ['nr','boost','clar','ceil'].forEach(function(id){
+    var el=$(id);el.value=S[id];fmt(id,S[id]);
+    el.addEventListener('input',function(){S[id]=Number(el.value);fmt(id,S[id]);applyParams();save();});
+  });
+  $('nsf').checked=!!S.nsf;
+  $('nsf').addEventListener('change',function(){S.nsf=$('nsf').checked;save();if(running)restart();});
+  document.querySelectorAll('[data-p]').forEach(function(b){
+    b.addEventListener('click',function(){
+      Object.assign(S,PRE[b.dataset.p]);
+      ['nr','boost','clar'].forEach(function(id){$(id).value=S[id];fmt(id,S[id]);});
+      applyParams();save();
+    });
+  });
+
+  function status(t,warn){var s=$('status');s.textContent=t;s.className=warn?'warn':'';}
+
+  async function loadWorklet(){
+    if(!ctx.audioWorklet)return false;
+    try{
+      var code=$('worklet').textContent;
+      var url=URL.createObjectURL(new Blob([code],{type:'application/javascript'}));
+      await ctx.audioWorklet.addModule(url);
+      URL.revokeObjectURL(url);
+      return true;
+    }catch(e){return false;}
+  }
+
+  async function fillDevices(){
+    try{
+      var devs=await navigator.mediaDevices.enumerateDevices();
+      var ins=devs.filter(function(d){return d.kind==='audioinput'});
+      var outs=devs.filter(function(d){return d.kind==='audiooutput'});
+      var si=$('inSel');si.innerHTML='<option value="">Default</option>';
+      ins.forEach(function(d){var o=document.createElement('option');o.value=d.deviceId;o.textContent=d.label||'Microphone';si.appendChild(o);});
+      si.value=S.inId||'';
+      if(ctx&&ctx.setSinkId&&outs.length){
+        $('outRow').hidden=false;
+        var so=$('outSel');so.innerHTML='<option value="">Default</option>';
+        outs.forEach(function(d){var o=document.createElement('option');o.value=d.deviceId;o.textContent=d.label||'Speaker';so.appendChild(o);});
+        so.value=S.outId||'';
+      }
+    }catch(e){}
+  }
+  $('inSel').addEventListener('change',function(){S.inId=$('inSel').value;save();if(running)restart();});
+  $('outSel').addEventListener('change',async function(){
+    S.outId=$('outSel').value;save();
+    try{if(ctx&&ctx.setSinkId)await ctx.setSinkId(S.outId||'');}catch(e){}
+  });
+
+  function build(){
+    var src=ctx.createMediaStreamSource(stream);
+    var hp=ctx.createBiquadFilter();hp.type='highpass';hp.frequency.value=110;hp.Q.value=0.7;
+    var lp=ctx.createBiquadFilter();lp.type='lowpass';lp.frequency.value=7800;lp.Q.value=0.7;
+    var pres=ctx.createBiquadFilter();pres.type='peaking';pres.frequency.value=2800;pres.Q.value=0.9;
+    var shelf=ctx.createBiquadFilter();shelf.type='highshelf';shelf.frequency.value=4500;
+    var comp=ctx.createDynamicsCompressor();
+    comp.threshold.value=-42;comp.knee.value=24;comp.ratio.value=4;comp.attack.value=0.005;comp.release.value=0.2;
+    var boost=ctx.createGain();
+    var lim=ctx.createDynamicsCompressor();
+    lim.knee.value=0;lim.ratio.value=20;lim.attack.value=0.001;lim.release.value=0.08;
+    var trim=ctx.createGain();trim.gain.value=0.9;
+    var aIn=ctx.createAnalyser();aIn.fftSize=1024;
+    var aOut=ctx.createAnalyser();aOut.fftSize=1024;
+    nodes={src:src,hp:hp,lp:lp,pres:pres,shelf:shelf,comp:comp,boost:boost,lim:lim,trim:trim,aIn:aIn,aOut:aOut};
+    src.connect(aIn);
+    var head=src;
+    if(workletOk){
+      var dn=new AudioWorkletNode(ctx,'denoise',{numberOfInputs:1,numberOfOutputs:1,outputChannelCount:[1],channelCount:1,channelCountMode:'explicit'});
+      nodes.dn=dn;head.connect(dn);head=dn;
+    }
+    [hp,pres,shelf,lp,comp,boost,lim,trim].forEach(function(n){head.connect(n);head=n;});
+    head.connect(aOut);
+    head.connect(ctx.destination);
+    applyParams();
+  }
+
+  async function start(){
+    try{
+      $('go').disabled=true;
+      ctx=new (window.AudioContext||window.webkitAudioContext)({latencyHint:'interactive'});
+      await ctx.resume();
+      workletOk=await loadWorklet();
+      var audio={echoCancellation:false,autoGainControl:false,noiseSuppression:!!S.nsf,channelCount:1};
+      if(S.inId)audio.deviceId={exact:S.inId};
+      stream=await navigator.mediaDevices.getUserMedia({audio:audio});
+      if(S.outId&&ctx.setSinkId){try{await ctx.setSinkId(S.outId);}catch(e){}}
+      build();
+      await fillDevices();
+      running=true;
+      $('go').textContent='Stop';$('go').classList.add('on');
+      try{if(navigator.wakeLock)wake=await navigator.wakeLock.request('screen');}catch(e){}
+      var lat=Math.round(((ctx.baseLatency||0)+(ctx.outputLatency||0))*1000);
+      var label=stream.getAudioTracks()[0].label||'microphone';
+      status('Listening on '+label+(workletOk?'':' (basic mode: noise filter unavailable)')+(lat?'. Local delay '+lat+' ms plus Bluetooth.':''),!workletOk);
+      loop();
+    }catch(e){
+      status(e&&e.name==='NotAllowedError'?'Microphone blocked. Allow it for this page in Chrome settings.':'Could not start: '+(e&&e.message||e),true);
+      await stop(true);
+    }finally{$('go').disabled=false;}
+  }
+
+  async function stop(quiet){
+    running=false;cancelAnimationFrame(raf);
+    try{if(stream)stream.getTracks().forEach(function(t){t.stop();});}catch(e){}
+    try{if(ctx)await ctx.close();}catch(e){}
+    try{if(wake)await wake.release();}catch(e){}
+    stream=null;ctx=null;nodes={};wake=null;
+    $('go').textContent='Start';$('go').classList.remove('on');
+    $('mi').style.width='0';$('mo').style.width='0';
+    if(!quiet)status('Stopped.');
+  }
+  async function restart(){await stop(true);await start();}
+
+  var buf=new Float32Array(1024);
+  function level(an){
+    an.getFloatTimeDomainData(buf);
+    var s=0;for(var i=0;i<buf.length;i++)s+=buf[i]*buf[i];
+    var db=10*Math.log10(s/buf.length+1e-12);
+    return Math.max(0,Math.min(1,(db+70)/70))*100;
+  }
+  function loop(){
+    if(!running||!nodes.aIn)return;
+    $('mi').style.width=level(nodes.aIn)+'%';
+    $('mo').style.width=level(nodes.aOut)+'%';
+    raf=requestAnimationFrame(loop);
+  }
+
+  $('go').addEventListener('click',function(){running?stop():start();});
+  document.addEventListener('visibilitychange',async function(){
+    if(running&&document.visibilityState==='visible'){
+      try{if(navigator.wakeLock&&(!wake||wake.released))wake=await navigator.wakeLock.request('screen');}catch(e){}
+      try{if(ctx&&ctx.state==='suspended')await ctx.resume();}catch(e){}
+    }
+  });
+  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){
+    status('This page needs microphone access. Open the file in Chrome.',true);
+    $('go').disabled=true;
+  }
+})();
+</script>
+</body>
+</html>
