@@ -63,6 +63,11 @@ details p{margin:6px 0}
 </div>
 
 <div class="card">
+  <div class="chk"><input id="duck" type="checkbox"><div><label for="duck">Duck my voice</label><small>Silences the output while the input is louder than the level below, which is what your own voice looks like when the phone is near you. Talk and watch the In meter, then set the level above the other person's voice and below yours.</small></div></div>
+  <div class="row"><label>Duck above <b id="v_dthr"></b></label><input id="dthr" type="range" min="-60" max="-10"></div>
+</div>
+
+<div class="card">
   <div class="chk"><input id="nsf" type="checkbox"><div><label for="nsf">Also use the phone's built-in voice filter</label><small>Can help in loud places. On some phones it switches Bluetooth into call mode, which makes the glasses sound muffled.</small></div></div>
   <div class="row"><label>Microphone</label><select id="inSel"><option value="">Default</option></select></div>
   <div class="row" id="outRow" hidden><label>Speaker</label><select id="outSel"><option value="">Default</option></select></div>
@@ -169,16 +174,16 @@ registerProcessor('denoise',Denoise);
 <script>
 (function(){
   var $=function(i){return document.getElementById(i)};
-  var DEF={nr:60,boost:10,clar:4,ceil:-12,nsf:false,inId:'',outId:''};
+  var DEF={nr:60,boost:10,clar:4,ceil:-12,nsf:false,duck:false,dthr:-30,inId:'',outId:''};
   var PRE={quiet:{nr:30,boost:6,clar:3},restaurant:{nr:65,boost:12,clar:5},street:{nr:85,boost:15,clar:6}};
   var S=Object.assign({},DEF);
   try{var raw=localStorage.getItem('vf-settings');if(raw)Object.assign(S,JSON.parse(raw));}catch(e){}
   function save(){try{localStorage.setItem('vf-settings',JSON.stringify(S));}catch(e){}}
 
-  var ctx=null,stream=null,nodes={},running=false,wake=null,raf=0,workletOk=false;
+  var ctx=null,stream=null,nodes={},running=false,wake=null,raf=0,workletOk=false,lastLoud=-1e9;
 
   function fmt(id,v){
-    var u={nr:'%',boost:' dB',clar:' dB',ceil:' dB'}[id];
+    var u={nr:'%',boost:' dB',clar:' dB',ceil:' dB',dthr:' dB'}[id];
     $('v_'+id).textContent=(id==='boost'||id==='clar'?'+':'')+v+u;
   }
   function applyParams(){
@@ -190,11 +195,13 @@ registerProcessor('denoise',Denoise);
     nodes.lim.threshold.setTargetAtTime(S.ceil,t,0.05);
     if(nodes.dn)nodes.dn.port.postMessage({strength:S.nr/100});
   }
-  ['nr','boost','clar','ceil'].forEach(function(id){
+  ['nr','boost','clar','ceil','dthr'].forEach(function(id){
     var el=$(id);el.value=S[id];fmt(id,S[id]);
     el.addEventListener('input',function(){S[id]=Number(el.value);fmt(id,S[id]);applyParams();save();});
   });
   $('nsf').checked=!!S.nsf;
+  $('duck').checked=!!S.duck;
+  $('duck').addEventListener('change',function(){S.duck=$('duck').checked;save();});
   $('nsf').addEventListener('change',function(){S.nsf=$('nsf').checked;save();if(running)restart();});
   document.querySelectorAll('[data-p]').forEach(function(b){
     b.addEventListener('click',function(){
@@ -251,16 +258,17 @@ registerProcessor('denoise',Denoise);
     var lim=ctx.createDynamicsCompressor();
     lim.knee.value=0;lim.ratio.value=20;lim.attack.value=0.001;lim.release.value=0.08;
     var trim=ctx.createGain();trim.gain.value=0.9;
+    var duck=ctx.createGain();
     var aIn=ctx.createAnalyser();aIn.fftSize=1024;
     var aOut=ctx.createAnalyser();aOut.fftSize=1024;
-    nodes={src:src,hp:hp,lp:lp,pres:pres,shelf:shelf,comp:comp,boost:boost,lim:lim,trim:trim,aIn:aIn,aOut:aOut};
+    nodes={src:src,hp:hp,lp:lp,pres:pres,shelf:shelf,comp:comp,boost:boost,lim:lim,trim:trim,duck:duck,aIn:aIn,aOut:aOut};
     src.connect(aIn);
     var head=src;
     if(workletOk){
       var dn=new AudioWorkletNode(ctx,'denoise',{numberOfInputs:1,numberOfOutputs:1,outputChannelCount:[1],channelCount:1,channelCountMode:'explicit'});
       nodes.dn=dn;head.connect(dn);head=dn;
     }
-    [hp,pres,shelf,lp,comp,boost,lim,trim].forEach(function(n){head.connect(n);head=n;});
+    [hp,pres,shelf,lp,comp,boost,lim,trim,duck].forEach(function(n){head.connect(n);head=n;});
     head.connect(aOut);
     head.connect(ctx.destination);
     applyParams();
@@ -312,7 +320,11 @@ registerProcessor('denoise',Denoise);
   }
   function loop(){
     if(!running||!nodes.aIn)return;
-    $('mi').style.width=level(nodes.aIn)+'%';
+    var li=level(nodes.aIn);$('mi').style.width=li+'%';
+    var now=performance.now();
+    if(S.duck&&li*0.7-70>S.dthr)lastLoud=now;
+    var dk=S.duck&&now-lastLoud<350;
+    nodes.duck.gain.setTargetAtTime(dk?0.05:1,ctx.currentTime,dk?0.01:0.15);
     $('mo').style.width=level(nodes.aOut)+'%';
     raf=requestAnimationFrame(loop);
   }
